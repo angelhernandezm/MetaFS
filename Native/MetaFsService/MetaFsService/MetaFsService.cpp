@@ -5,7 +5,7 @@ SERVICE_STATUS        g_SvcStatus = {0};
 SERVICE_STATUS_HANDLE g_svcHandle = NULL;
 HANDLE				  g_filterEventHandle = INVALID_HANDLE_VALUE;
 HANDLE                g_svcStopNotification = INVALID_HANDLE_VALUE;
-
+static DWORD lastLogTick = 0;
 
 /// <summary>
 /// _tmains the specified argc.
@@ -133,6 +133,8 @@ VOID WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
 		OutputDebugString(L"MetaFS Agent: Failed to create stop notification event...\n");
 		WriteEvent(EventInformation(EventType::ERROR_TYPE, L"Failed to create stop notification event."));
 		ConfigureService(ConfigOption::STOP_SERVICE);
+		g_SvcStatus.dwCheckPoint++;
+		g_SvcStatus.dwWaitHint = 10000;
 		SetServiceStatus(g_svcHandle, &g_SvcStatus);
 		return;
 	}
@@ -160,12 +162,17 @@ VOID WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
 /// <param name="lpParam">The lp parameter.</param>
 /// <returns>DWORD.</returns>
 DWORD WINAPI AsyncFilterWorker(LPVOID lpParam) {
-	while (WaitForSingleObject(g_svcStopNotification, INFINITE) != WAIT_OBJECT_0) {
-		// Has there been changes to the filesystem?
-		if (WaitForSingleObject(g_filterEventHandle, INFINITE) != WAIT_OBJECT_0) {
-			WriteEvent(EventInformation(EventType::INFORMATION_TYPE, L"Notification from driver..."));
-			OutputDebugString(L"MetaFS Agent: Notification from driver...\n");
-			SetEvent(g_filterEventHandle);
+	HANDLE events[2] = { g_svcStopNotification, g_filterEventHandle };
+	while (true) {
+		DWORD waitResult = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+		if (waitResult == WAIT_OBJECT_0) break; // Stop signal
+		if (waitResult == WAIT_OBJECT_0 + 1) {			
+			DWORD now = GetTickCount();
+			if (now - lastLogTick > 1000) {
+				OutputDebugString(L"MetaFS Agent: Notification from driver...\n");
+				lastLogTick = now;
+			}
+			SetEvent(g_filterEventHandle); // Reset for next signal
 		}
 	}
 	return ERROR_SUCCESS;
@@ -189,7 +196,6 @@ VOID ConfigureService(ConfigOption option) {
 		break;
 
 	case ConfigOption::STOP_SERVICE:
-		ManageDriver(DriverRequestType::Unload);
 		g_SvcStatus.dwControlsAccepted = 0;
 		g_SvcStatus.dwCurrentState = SERVICE_STOPPED;
 		g_SvcStatus.dwWin32ExitCode = GetLastError();
@@ -227,7 +233,8 @@ VOID InitializeClr() {
 
 	SetErrorMode(NULL);
 
-	FreeLibrary(hInstance);
+	if (hInstance) 
+		FreeLibrary(hInstance);
 }
 
 /// <summary>
